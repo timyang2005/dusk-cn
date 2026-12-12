@@ -36,6 +36,12 @@ on:
         required: false
         type: boolean
         default: false
+      require_android_signing:
+        description: "Fail the Android build if signing secrets are missing"
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -112,6 +118,7 @@ jobs:
   build-apple:
     name: Build Apple (${{matrix.name}})
     runs-on: macos-latest
+
     strategy:
       fail-fast: false
       matrix:
@@ -157,7 +164,7 @@ jobs:
         if: matrix.platform == 'tvos'
         run: |
           rustup toolchain install nightly
-          rustup target add --toolchain nightly aarch64-apple-tvos
+          rustup target add aarch64-apple-tvos
 
       - name: Install Rust x86_64 macOS target
         if: endsWith(matrix.preset, 'x86_64')
@@ -246,11 +253,50 @@ jobs:
         working-directory: platforms/android
         run: ./gradlew :app:assembleRelease --rerun-tasks
 
+      - name: Require Android signing secrets
+        if: ${{ inputs.require_android_signing && (secrets.ANDROID_KEYSTORE_BASE64 == '' || secrets.ANDROID_KEYSTORE_PASSWORD == '' || secrets.ANDROID_KEY_ALIAS == '' || secrets.ANDROID_KEY_PASSWORD == '') }}
+        run: |
+          echo "Android signing is required, but one or more secrets are missing."
+          echo "Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
+          exit 1
+
+      - name: Sign APK
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APK_DIR="platforms/android/app/build/outputs/apk/release"
+          UNSIGNED="$APK_DIR/app-${{ matrix.abi }}-release-unsigned.apk"
+          ALIGNED="$RUNNER_TEMP/app-${{ matrix.abi }}-aligned.apk"
+          SIGNED="$APK_DIR/app-${{ matrix.abi }}-release-signed.apk"
+
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dusklight.keystore"
+          zipalign -v -p 4 "$UNSIGNED" "$ALIGNED"
+          apksigner sign \
+            --ks "$RUNNER_TEMP/dusklight.keystore" \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          apksigner verify --print-certs "$SIGNED"
+
       - name: Stage artifacts
         run: |
+          set -euo pipefail
           mkdir -p upload/sdk
           cp build/*/stub-android-*.so upload/sdk/
-          cp platforms/android/app/build/outputs/apk/release/app-${{matrix.abi}}-release-unsigned.apk upload/
+
+          SIGNED_APK=$(find platforms/android/app/build/outputs/apk/release -maxdepth 1 -type f -name '*-signed.apk' | head -n 1 || true)
+          if [ -n "$SIGNED_APK" ]; then
+            cp "$SIGNED_APK" upload/
+          else
+            cp platforms/android/app/build/outputs/apk/release/app-${{ matrix.abi }}-release-unsigned.apk upload/
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -270,19 +316,15 @@ jobs:
             runner: windows-latest
             preset: msvc
             msvc_arch: amd64
-            vcpkg_arch: x64
             artifact_arch: x86_64
           - name: MSVC arm64
             runner: windows-latest
             preset: arm64-msvc
-            msvc_arch: amd64_arm64
-            vcpkg_arch: arm64
+            msvc_arch: arm64
             artifact_arch: arm64
           # - name: Clang x86_64
           #   runner: windows-latest
           #   preset: clang
-          #   msvc_arch: amd64
-          #   vcpkg_arch: x64
           #   artifact_arch: x86_64
 
     steps:
@@ -301,12 +343,7 @@ jobs:
         run: echo "VCPKG_ROOT=C:\vcpkg" >> $env:GITHUB_ENV
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
-
-      - name: Install dependencies
-        run: |
-          choco install ninja
-          vcpkg install freetype:${{matrix.vcpkg_arch}}-windows zstd:${{matrix.vcpkg_arch}}-windows
+        uses: mozilla-actions/sccache-action@v0.0.10
 
       - name: Configure CMake
         run: cmake --preset x-windows-ci-${{matrix.preset}}
@@ -370,9 +407,17 @@ jobs:
                 continue
               fi
 
+              if [[ "$artifact_name" == *-android-* ]]; then
+                find "$artifact_dir" -maxdepth 1 -type f -name '*.apk' -exec cp {} "$GITHUB_WORKSPACE/release-assets/" \;
+                if [[ -d "$artifact_dir/sdk" ]]; then
+                  tar -C "$artifact_dir" -czf "$GITHUB_WORKSPACE/release-assets/${artifact_name}-sdk.tar.gz" sdk
+                fi
+                continue
+              fi
+
               tar -C "$artifact_dir" -czf "release-assets/${artifact_name}.tar.gz" .
 
-              if [[ "$artifact_name" != *-android-* && "$artifact_name" != *-ios-* && "$artifact_name" != *-tvos-* ]]; then
+              if [[ "$artifact_name" != *-ios-* && "$artifact_name" != *-tvos-* ]]; then
                 portable_dir="$(mktemp -d)"
                 cp -a "$artifact_dir"/. "$portable_dir"/
                 portable_marker="$portable_dir/portable.txt"
