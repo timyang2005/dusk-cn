@@ -214,6 +214,9 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;${ANDROID_NDK_VERSION}"
 
+      - name: Add Android build-tools to PATH
+        run: echo "$ANDROID_HOME/build-tools/36.1.0" >> "$GITHUB_PATH"
+
       - name: Install Rust Android target
         run: |
           rustup toolchain install stable
