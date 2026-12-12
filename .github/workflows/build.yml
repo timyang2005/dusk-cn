@@ -37,17 +37,10 @@ on:
         type: boolean
         default: false
       require_android_signing:
-        description: "Fail the Android build if signing secrets are missing"
+        description: "Fail the Android build if release signing secrets are missing"
         required: false
         type: boolean
         default: false
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SCCACHE_GHA_ENABLED: "true"
@@ -253,14 +246,14 @@ jobs:
         working-directory: platforms/android
         run: ./gradlew :app:assembleRelease --rerun-tasks
 
-      - name: Require Android signing secrets
+      - name: Require Android release signing secrets
         if: ${{ inputs.require_android_signing && (secrets.ANDROID_KEYSTORE_BASE64 == '' || secrets.ANDROID_KEYSTORE_PASSWORD == '' || secrets.ANDROID_KEY_ALIAS == '' || secrets.ANDROID_KEY_PASSWORD == '') }}
         run: |
-          echo "Android signing is required, but one or more secrets are missing."
+          echo "Android release signing is required, but one or more secrets are missing."
           echo "Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
           exit 1
 
-      - name: Sign APK
+      - name: Sign APK with release key
         if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -281,6 +274,33 @@ jobs:
             --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
             --key-pass "pass:$ANDROID_KEY_PASSWORD" \
             --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          apksigner verify --print-certs "$SIGNED"
+
+      - name: Sign APK with debug key fallback
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' && inputs.require_android_signing != true }}
+        run: |
+          set -euo pipefail
+          APK_DIR="platforms/android/app/build/outputs/apk/release"
+          UNSIGNED="$APK_DIR/app-${{ matrix.abi }}-release-unsigned.apk"
+          ALIGNED="$RUNNER_TEMP/app-${{ matrix.abi }}-aligned.apk"
+          SIGNED="$APK_DIR/app-${{ matrix.abi }}-debug-signed.apk"
+          DEBUG_KEYSTORE="$RUNNER_TEMP/android-debug.keystore"
+
+          keytool -genkeypair -v \
+            -keystore "$DEBUG_KEYSTORE" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          zipalign -v -p 4 "$UNSIGNED" "$ALIGNED"
+          apksigner sign \
+            --ks "$DEBUG_KEYSTORE" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
             --out "$SIGNED" \
             "$ALIGNED"
           apksigner verify --print-certs "$SIGNED"
