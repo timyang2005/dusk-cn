@@ -1,5 +1,3 @@
-name: Build
-
 on:
   push:
     paths-ignore:
@@ -225,7 +223,7 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.10
 
       - name: Configure CMake
-        run: cmake --preset ${{matrix.preset}}
+        run: cmake --preset ${{matrix.preset}} -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
 
       - name: Build native library
         run: cmake --build --preset ${{matrix.preset}} --target dusklight
