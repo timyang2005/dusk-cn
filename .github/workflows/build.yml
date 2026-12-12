@@ -64,10 +64,6 @@ jobs:
             runner: ubuntu-24.04-arm
             preset: gcc
             artifact_arch: aarch64
-          # - name: Clang x86_64
-          #   runner: ubuntu-latest
-          #   preset: clang
-          #   artifact_arch: x86_64
 
     steps:
       - uses: actions/checkout@v6
@@ -128,10 +124,6 @@ jobs:
             platform: ios
             preset: x-ios-ci
             artifact_name: ios-appleclang-arm64
-          # - name: AppleClang tvOS arm64
-          #   platform: tvos
-          #   preset: x-tvos-ci
-          #   artifact_name: tvos-appleclang-arm64
 
     steps:
       - uses: actions/checkout@v6
@@ -139,7 +131,6 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      # The Command Line Tools linker always matches its own SDK.
       - name: "Use the Command Line Tools toolchain"
         if: matrix.platform == 'macos'
         run: sudo xcode-select -s /Library/Developer/CommandLineTools
@@ -246,15 +237,39 @@ jobs:
         working-directory: platforms/android
         run: ./gradlew :app:assembleRelease --rerun-tasks
 
-      - name: Require Android release signing secrets
-        if: ${{ inputs.require_android_signing && (secrets.ANDROID_KEYSTORE_BASE64 == '' || secrets.ANDROID_KEYSTORE_PASSWORD == '' || secrets.ANDROID_KEY_ALIAS == '' || secrets.ANDROID_KEY_PASSWORD == '') }}
+      - name: Detect Android signing mode
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "Android release signing is required, but one or more secrets are missing."
-          echo "Required: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
-          exit 1
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require Android release signing secrets
+        if: ${{ inputs.require_android_signing == true }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Sign APK with release key
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: steps.signing.outputs.release == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -279,7 +294,7 @@ jobs:
           apksigner verify --print-certs "$SIGNED"
 
       - name: Sign APK with debug key fallback
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' && inputs.require_android_signing != true }}
+        if: steps.signing.outputs.release != 'true'
         run: |
           set -euo pipefail
           APK_DIR="platforms/android/app/build/outputs/apk/release"
@@ -342,10 +357,6 @@ jobs:
             preset: arm64-msvc
             msvc_arch: arm64
             artifact_arch: arm64
-          # - name: Clang x86_64
-          #   runner: windows-latest
-          #   preset: clang
-          #   artifact_arch: x86_64
 
     steps:
       - uses: actions/checkout@v6
@@ -358,7 +369,6 @@ jobs:
         with:
           arch: ${{matrix.msvc_arch}}
 
-      # msvc-dev-cmd sets VCPKG_ROOT, set it back
       - name: Override VCPKG_ROOT
         run: echo "VCPKG_ROOT=C:\vcpkg" >> $env:GITHUB_ENV
 
